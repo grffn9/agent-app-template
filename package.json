@@ -15,10 +15,12 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "cross-spawn": "7.0.6",
     "model-backends": "github:grffn9/model-backends#dcff30c2632f5d93cf3f3b79649dfb3347486092"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
+    "@types/cross-spawn": "6.0.6",
     "@types/node": "26.6.6",
     "eslint": "10.15.0",
     "prettier": "3.10.1",
