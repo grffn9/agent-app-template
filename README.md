@@ -16,7 +16,7 @@ cp .env.example .env
 Then:
 
 1. Edit `config/connections.yaml`: keep the accounts you have, delete the rest.
-2. Put API keys in `.env`. Subscriptions use each CLI's own sign-in, so they need no keys.
+2. Connect what you have with `npm start -- connect <provider>` (below), or put API keys in `.env` yourself. Codex and Antigravity use their CLI's own sign-in.
 3. Replace this README, and fill in **Project** in `AGENTS.md`.
 4. Build your app on `App` in `src/app.ts`.
 
@@ -36,6 +36,29 @@ Claude API [api]: linked (1/1 models)
 Gemini API (free) [free]: not linked: Set GEMINI_API_KEY
   set GEMINI_API_KEY in .env (get one at https://aistudio.google.com/apikey)
 ```
+
+`status` also says how each provider connects, such as `connects with signing in to OpenRouter, or an API key: npm start -- connect openrouter`.
+
+## Connect your AI
+
+`connect` signs you in to a provider, or checks a key you paste, and saves it to `.env` (readable only by you):
+
+| Provider          | Command              | What it does                                                                                                                                                                                                                    |
+| ----------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude Pro or Max | `connect claude`     | Runs Claude Code's own `claude auth login` in this terminal, in the app's own folder (`data/claude`, or `CLAUDE_CONFIG_DIR_FOR_APP`), with none of your keys. Claude Code keeps the sign-in there; the app never reads it.      |
+| OpenRouter        | `connect openrouter` | Signs in at OpenRouter (OAuth with PKCE) and comes back to a one-time server on `localhost`, which exchanges the code for a key OpenRouter makes for this app. You can revoke it in your OpenRouter settings.                   |
+| GitHub Copilot    | `connect copilot`    | GitHub's device flow: you type a code at github.com/login/device. Needs `GITHUB_APP_CLIENT_ID` (your GitHub App, with the device flow on); with `GITHUB_APP_CLIENT_SECRET` too, an expiring token is refreshed before each run. |
+| Anthropic         | `connect anthropic`  | Paste an API key.                                                                                                                                                                                                               |
+| OpenAI            | `connect openai`     | Paste an API key.                                                                                                                                                                                                               |
+| Google Gemini     | `connect gemini`     | Paste an API key.                                                                                                                                                                                                               |
+
+`--key` pastes a key instead of signing in, such as an OpenRouter key or a fine-grained GitHub token with the Copilot Requests permission (`connect copilot --key`). A pasted key isn't echoed, and can be piped in. Each key is checked first with a request that bills nothing; a key the provider refuses, or another provider's key ("That looks like an Anthropic key"), isn't saved. When the provider can't be reached, the key is saved and `connect` says it wasn't checked.
+
+Google forbids other apps using Gemini CLI and Antigravity sign-ins, and OpenAI (ChatGPT plans through Codex) and xAI (SuperGrok) haven't approved it, so those connect with API keys. Codex and Antigravity still work through their own CLI's sign-in on your machine.
+
+The OpenRouter backends in `config/connections.yaml` keep prompts away from providers that store them (`provider: { data_collection: deny }`). One uses OpenRouter's web search (`plugins: [{ id: web }]`), and one runs Claude Code through OpenRouter, so agent mode works on an OpenRouter key too.
+
+## Ask
 
 ```bash
 npm start -- ask "Reply with exactly: pong"
@@ -76,4 +99,4 @@ npm run lint
 npm run typecheck
 ```
 
-To update the connection layer, bump the `model-backends` tag in `package.json` and run `npm install`.
+To update the connection layer, bump the `model-backends` tag in `package.json` and run `npm install`. npm 12 refuses git dependencies by default; run `npm install --allow-git=all` (or `npm ci --allow-git=all`) to install it.

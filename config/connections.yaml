@@ -1,5 +1,6 @@
 # One account per thing that pays for tokens; one backend per model reachable through it.
 # ${VAR} reads the environment and ${VAR:-default} supplies a fallback.
+# "npm start -- connect <provider>" saves each key or sign-in this file reads to .env.
 #
 # liveUsage reads an account's real usage from its provider:
 #   copilot  AI credits used this month, with the Copilot CLI's GitHub sign-in
@@ -10,10 +11,12 @@
 # price is USD per million tokens. Check it against the provider's pricing before relying on it.
 
 accounts:
+  # The copilot CLI's own sign-in, or COPILOT_GITHUB_TOKEN from "connect copilot".
   copilot:
     label: GitHub Copilot
     kind: subscription
     liveUsage: { source: copilot }
+  # "connect claude" signs your Claude plan in to the app's own folder, CLAUDE_CONFIG_DIR_FOR_APP.
   claude:
     label: Claude subscription
     kind: subscription
@@ -37,6 +40,15 @@ accounts:
     kind: free
   deepseek-api:
     label: DeepSeek API
+    kind: api
+  # One key for Claude, GPT and Gemini. "connect openrouter" signs in and makes one for the app.
+  openrouter:
+    label: OpenRouter
+    kind: api
+    limits:
+      - { window: month, usd: 20 }
+  openai-api:
+    label: OpenAI API
     kind: api
 
 backends:
@@ -91,3 +103,44 @@ backends:
     model: deepseek-flash
     efforts: [low, high, max]
     price: { input: 0.3, output: 1.2 }
+  # OpenRouter, at OpenRouter's prices (2026-11). data_collection: deny sends prompts only to
+  # providers that don't keep them.
+  - &openrouter
+    id: openrouter-claude-sonnet-5.5
+    label: OpenRouter · Claude Sonnet 5.5
+    account: openrouter
+    adapter: openai
+    baseUrl: https://openrouter.ai/api/v1
+    apiKeyEnv: OPENROUTER_API_KEY
+    model: anthropic/claude-sonnet-5.5
+    efforts: [low, medium, high]
+    price: { input: 2, output: 10 }
+    extraBody: { provider: { data_collection: deny } }
+  - <<: *openrouter
+    id: openrouter-gemini-3.8-flash
+    label: OpenRouter · Gemini 3.8 Flash
+    model: google/gemini-3.8-flash
+    price: { input: 0.825, output: 4.125 }
+  # OpenRouter's web plugin searches the web for each prompt, billed per search on top.
+  - <<: *openrouter
+    id: openrouter-claude-sonnet-5.5-web
+    label: OpenRouter · Claude Sonnet 5.5 with web search
+    extraBody: { plugins: [{ id: web }], provider: { data_collection: deny } }
+  # Claude Code through OpenRouter, so agent mode (--folder) runs on an OpenRouter key too.
+  - id: openrouter-claude-code-sonnet-5.5
+    label: Claude Code via OpenRouter · Sonnet 5.5
+    account: openrouter
+    adapter: claude-cli
+    baseUrl: https://openrouter.ai/api
+    apiKeyEnv: OPENROUTER_API_KEY
+    model: anthropic/claude-sonnet-5.5
+    efforts: [low, medium, high]
+    price: { input: 2, output: 10 }
+  - id: openai-gpt-6-luna
+    label: OpenAI API · GPT-6 Luna
+    account: openai-api
+    adapter: openai
+    baseUrl: https://api.openai.com/v1
+    apiKeyEnv: OPENAI_API_KEY
+    model: gpt-6-luna
+    price: { input: 0.1, output: 0.5 }

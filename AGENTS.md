@@ -11,7 +11,7 @@ A starter for agent apps that run prompts on any AI token source the user has: s
 ## Commands
 
 - Install: `npm ci`
-- Run locally: `npm start -- status` and `npm start -- ask "<prompt>"`
+- Run locally: `npm start -- status`, `npm start -- connect <provider>` and `npm start -- ask "<prompt>"`
 - Test: `npm test`
 - Lint / typecheck: `npm run lint` and `npm run typecheck`
 

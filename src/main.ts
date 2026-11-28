@@ -1,15 +1,47 @@
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
-import { App } from "./app.ts";
+import { catalogProvider } from "model-backends";
+import { App, ROOT } from "./app.ts";
 import type { AccountStatus } from "./app.ts";
+import {
+  connect,
+  connectCommand,
+  connectHelp,
+  describeMethods,
+  refreshCopilot,
+} from "./connect.ts";
 
 const USAGE = `Usage:
   npm start -- status
+  npm start -- connect <provider> [--key]
   npm start -- ask [--backend <id>] [--folder <path>] <prompt...>
 
 status   lists every account, whether it is linked, how to link it, and its usage
+connect  connects a provider and saves it to .env; --key pastes a key instead of signing in
+${connectHelp().join("\n")}
 ask      runs the prompt on the first linked backend, falling back on a limit or outage
          --backend runs one backend only; --folder runs a CLI agent in that folder, tools on`;
+
+/** Reads a key without echoing it in a terminal, or one line of piped input. */
+function readSecret(question: string): Promise<string> {
+  return new Promise((resolve) => {
+    const tty = Boolean(process.stdin.isTTY);
+    const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: tty });
+    if (tty) {
+      process.stdout.write(question);
+      // Typed characters aren't shown; only the line break is.
+      (rl as unknown as { _writeToOutput: (text: string) => void })._writeToOutput = (text) => {
+        if (text.includes("\n")) process.stdout.write("\n");
+      };
+    }
+    rl.question(tty ? "" : question, (answer) => {
+      rl.close();
+      if (!tty) process.stdout.write("\n");
+      resolve(answer.trim());
+    });
+  });
+}
 
 function percent(remaining: number): string {
   return `${Math.round(remaining * 100)}% left`;
@@ -28,6 +60,10 @@ function printStatus(accounts: AccountStatus[]): void {
       if (account.cli && !account.cli.installed) console.log(`  install: ${account.cli.install}`);
       if (account.cli) console.log(`  sign in: ${account.cli.signIn}`);
       if (account.signIn) console.log(`  ${account.signIn}`);
+    }
+    if (account.catalog) {
+      const provider = catalogProvider(account.catalog);
+      console.log(`  connects with ${describeMethods(provider)}: ${connectCommand(provider)}`);
     }
     const usage = account.usage;
     if (usage.source === "none") {
@@ -86,6 +122,7 @@ async function main(argv: string[]): Promise<number> {
     options: {
       backend: { type: "string" },
       folder: { type: "string" },
+      key: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -94,6 +131,23 @@ async function main(argv: string[]): Promise<number> {
     console.log(USAGE);
     return values.help ? 0 : 1;
   }
+
+  const envFile = path.join(ROOT, ".env");
+  if (command === "connect") {
+    const [provider] = rest;
+    if (!provider) {
+      console.error(`connect needs a provider:\n${connectHelp().join("\n")}`);
+      return 1;
+    }
+    await connect(
+      provider,
+      { env: process.env, envFile, print: (line) => console.log(line), readSecret },
+      { key: Boolean(values.key) },
+    );
+    return 0;
+  }
+  // A Copilot token from the device flow may expire: refresh it before Copilot runs.
+  await refreshCopilot({ env: process.env, envFile });
 
   const app = new App();
   try {
