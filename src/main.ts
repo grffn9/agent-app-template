@@ -37,6 +37,7 @@ function readSecret(question: string): Promise<string> {
     }
     rl.question(tty ? "" : question, (answer) => {
       rl.close();
+      if (!tty) process.stdout.write("\n");
       resolve(answer.trim());
     });
   });
