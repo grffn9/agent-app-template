@@ -100,5 +100,3 @@ npm run typecheck
 ```
 
 To update the connection layer, bump the `model-backends` tag in `package.json` and run `npm install`. npm 12 refuses git dependencies by default; run `npm install --allow-git=all` (or `npm ci --allow-git=all`) to install it.
-
-`model-backends` is pinned to a commit of [grffn9/model-backends#3](https://github.com/grffn9/model-backends/pull/3) for now. Re-pin it to the `v0.2.0` tag once that merges and is tagged.
