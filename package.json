@@ -15,7 +15,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "model-backends": "github:grffn9/model-backends#v0.1.0"
+    "model-backends": "github:grffn9/model-backends#dcff30c2632f5d93cf3f3b79649dfb3347486092"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
