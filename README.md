@@ -1,10 +1,15 @@
 # agent-app-template
 
+[![CI](https://github.com/grffn9/agent-app-template/actions/workflows/ci.yml/badge.svg)](https://github.com/grffn9/agent-app-template/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 A starter for agent apps that run prompts on any AI token source you have: subscription CLIs (GitHub Copilot, Claude Code, Codex, Antigravity), API keys (Claude, Gemini) and OpenAI-compatible hosts (DeepSeek, OpenRouter, Groq and others). Each prompt goes to the first linked backend with usage left. It falls back on a limit or an outage, and a limit pauses that account until its reset.
 
 The connection logic lives in [model-backends](https://github.com/grffn9/model-backends), so a fix there reaches every app built from this template. The agent workflow files (`AGENTS.md`, issue and PR templates, CI) come from [project-template](https://github.com/grffn9/project-template).
 
 ## Start a new app
+
+You need Node.js 24 or later, and the [GitHub CLI](https://cli.github.com/) for the first command (or click **Use this template** on GitHub). On npm 12, add `--allow-git=all` to `npm install`, since npm 12 refuses git dependencies by default.
 
 ```bash
 gh repo create my-agent --private --template grffn9/agent-app-template --clone
@@ -100,3 +105,7 @@ npm run typecheck
 ```
 
 To update the connection layer, bump the `model-backends` tag in `package.json` and run `npm install`. npm 12 refuses git dependencies by default; run `npm install --allow-git=all` (or `npm ci --allow-git=all`) to install it.
+
+## License
+
+[MIT](LICENSE)
