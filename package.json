@@ -21,7 +21,7 @@
   },
   "dependencies": {
     "cross-spawn": "7.0.6",
-    "model-backends": "github:grffn9/model-backends#v0.2.0"
+    "model-backends": "github:grffn9/model-backends#v0.6.0"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
