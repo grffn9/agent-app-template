@@ -1,0 +1,18 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "dependencyDashboard": { "enabled": false },
+  "npmrc": "allow-git=all",
+  "packageRules": [
+    {
+      "description": "Leave every other dependency alone: only model-backends is tracked for now.",
+      "matchPackageNames": ["*"],
+      "enabled": false
+    },
+    {
+      "description": "Open a PR for each model-backends release tag, so a fix there reaches this app once CI passes.",
+      "matchDepNames": ["model-backends"],
+      "enabled": true
+    }
+  ]
+}
