@@ -1,7 +1,9 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "main has no required checks, so GitHub's auto-merge wouldn't wait for CI. Keep platformAutomerge off: Renovate then merges by itself, only when every check is green.",
   "extends": ["config:recommended"],
   "dependencyDashboard": { "enabled": false },
+  "platformAutomerge": false,
   "npmrc": "allow-git=all",
   "packageRules": [
     {
@@ -13,6 +15,12 @@
       "description": "Open a PR for each model-backends release tag, so a fix there reaches this app once CI passes.",
       "matchDepNames": ["model-backends"],
       "enabled": true
+    },
+    {
+      "description": "Merge each new model-backends release once every check passes. A major version waits for a person.",
+      "matchDepNames": ["model-backends"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "automerge": true
     }
   ]
 }
