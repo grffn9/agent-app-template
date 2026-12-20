@@ -104,7 +104,7 @@ npm run lint
 npm run typecheck
 ```
 
-`model-backends` is pinned to a release tag in `package.json`. With the [Renovate](https://github.com/apps/renovate) GitHub app installed on your repo, [`renovate.json`](renovate.json) has it open a PR that moves the pin whenever `model-backends` tags a release; CI runs the checks, and you merge when they pass. Renovate leaves every other dependency alone. Without the app, bump the tag yourself and run `npm install`. npm 12 refuses git dependencies by default; run `npm install --allow-git=all` (or `npm ci --allow-git=all`) to install it.
+`model-backends` is pinned to a release tag in `package.json`. With the [Renovate](https://github.com/apps/renovate) GitHub app installed on your repo, [`renovate.json`](renovate.json) has it open a PR that moves the pin whenever `model-backends` tags a release; CI runs the checks, and Renovate merges the PR when they pass. A major version waits for you. Renovate leaves every other dependency alone. Without the app, bump the tag yourself and run `npm install`. npm 12 refuses git dependencies by default; run `npm install --allow-git=all` (or `npm ci --allow-git=all`) to install it.
 
 ## License
 
