@@ -1,8 +1,17 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
+import { parseEnv } from "node:util";
 import { catalogProvider } from "model-backends";
 import type { RunCommand } from "model-backends";
 import {
@@ -10,8 +19,10 @@ import {
   connect,
   connectCommand,
   describeMethods,
+  disconnect,
   refreshCopilot,
 } from "../src/connect.ts";
+import { App } from "../src/app.ts";
 import type { ConnectDeps } from "../src/connect.ts";
 import { updateEnvFile } from "../src/env-file.ts";
 
@@ -290,4 +301,161 @@ test("each provider says how it connects", () => {
   );
   assert.equal(connectCommand(catalogProvider("gemini")), "npm start -- connect gemini");
   assert.equal(connectCommand(catalogProvider("claude")), "npm start -- connect claude");
+});
+
+/** The env a fresh start would load from an env file, over what the shell sets. */
+function reload(file: string, shell: Record<string, string> = {}) {
+  return { ...parseEnv(readFileSync(file, "utf8")), ...shell };
+}
+
+/** The shipped config's status for one account, with every CLI installed and no usage calls. */
+async function statusOf(account: string, env: Record<string, string | undefined>) {
+  const read: string[] = [];
+  const reader = async ({ id }: { id: string }) => {
+    read.push(id);
+    return [];
+  };
+  const app = new App({
+    // An empty profile folder: this machine's own "ant auth login" must not count.
+    env: { ANTHROPIC_CONFIG_DIR: path.join(folder, "no-ant"), ...env, APP_CONFIG: "" },
+    dataDir: ":memory:",
+    readers: { copilot: reader, claude: reader, codex: reader },
+    hasCommand: () => true,
+  });
+  try {
+    const found = (await app.status()).find((status) => status.account === account);
+    assert.ok(found);
+    return { ...found, usageRead: read.includes(account) };
+  } finally {
+    app.close();
+  }
+}
+
+const KEY_PROVIDERS = [
+  ["openai", "OPENAI_API_KEY", "openai-api", /platform\.openai\.com\/api-keys/],
+  ["gemini", "GEMINI_API_KEY", "gemini-api", /aistudio\.google\.com\/apikey/],
+  ["anthropic", "ANTHROPIC_API_KEY", "claude-api", /console\.anthropic\.com\/settings\/keys/],
+  ["openrouter", "OPENROUTER_API_KEY", "openrouter", /openrouter\.ai\/settings\/keys/],
+] as const;
+
+for (const [id, name, account, revoke] of KEY_PROVIDERS) {
+  test(`disconnect ${id} removes its key, and status shows it isn't linked`, async () => {
+    const { deps, envFile, printed, read } = setup();
+    writeFileSync(envFile, `# My settings\nOTHER=1\n${name}=made-up-key\n`);
+    deps.env = reload(envFile);
+    assert.equal((await statusOf(account, deps.env)).linked, true);
+    await disconnect(id, deps);
+    assert.ok(!read().includes(name));
+    assert.match(read(), /^# My settings\nOTHER=1\n/);
+    assert.equal(deps.env[name], undefined);
+    assert.equal((await statusOf(account, reload(envFile))).linked, false);
+    assert.match(printed.join("\n"), revoke);
+    assert.ok(!printed.join("\n").includes("made-up-key"), "the key is never printed");
+  });
+}
+
+test("disconnect copilot removes the token and its refresh, and the CLI's sign-in stays unused", async () => {
+  const { deps, envFile, read, printed } = setup();
+  writeFileSync(
+    envFile,
+    "GITHUB_APP_CLIENT_ID=Iv1.app\nCOPILOT_GITHUB_TOKEN=ghu_x\n" +
+      "COPILOT_GITHUB_REFRESH_TOKEN=ghr_x\nCOPILOT_GITHUB_TOKEN_EXPIRES_AT=2030-01-01T00:00:00Z\n",
+  );
+  deps.env = reload(envFile);
+  await disconnect("copilot", deps);
+  assert.equal(read(), "GITHUB_APP_CLIENT_ID=Iv1.app\nAPP_DISCONNECTED=copilot\n");
+  assert.match(printed.join("\n"), /github\.com\/settings/);
+  const status = await statusOf("copilot", reload(envFile));
+  assert.equal(status.linked, false);
+  assert.equal(status.disconnected, true);
+  assert.equal(status.usageRead, false);
+  assert.equal(status.usage.source, "none");
+});
+
+test("connecting again, or setting the key by hand, links a disconnected provider", async () => {
+  const token = `github_pat_${"p".repeat(30)}`;
+  const { deps, envFile, read } = setup({
+    fetch: provider(() => ({})).fetch,
+    readSecret: async () => token,
+  });
+  await disconnect("copilot", deps);
+  await disconnect("anthropic", deps);
+  assert.match(read(), /^APP_DISCONNECTED=copilot,anthropic$/m);
+  const byHand = { ...reload(envFile), ANTHROPIC_API_KEY: "by-hand" };
+  assert.equal((await statusOf("claude-api", byHand)).linked, true);
+  await connect("copilot", deps, { key: true });
+  assert.match(read(), /^APP_DISCONNECTED=anthropic$/m);
+  assert.equal((await statusOf("copilot", reload(envFile))).linked, true);
+});
+
+/** Records `claude auth logout` instead of running it. */
+function fakeLogout(code: number | null = 0) {
+  const runs: { args: string[]; cwd: string; env: Record<string, string>; existed: boolean }[] = [];
+  const runInteractive: ConnectDeps["runInteractive"] = async (_command, args, options) => {
+    runs.push({ args, ...options, existed: existsSync(options.cwd) });
+    return code;
+  };
+  return { runs, runInteractive };
+}
+
+function claudeSetup(name: string, code: number | null = 0) {
+  const claudeDir = path.join(folder, name);
+  mkdirSync(claudeDir, { recursive: true });
+  writeFileSync(path.join(claudeDir, "settings.json"), "{}");
+  const { runs, runInteractive } = fakeLogout(code);
+  const made = setup({ claudeCommand: "claude", runInteractive });
+  updateEnvFile(made.envFile, { CLAUDE_CONFIG_DIR_FOR_APP: claudeDir });
+  made.deps.env = { ...reload(made.envFile), ANTHROPIC_API_KEY: "sk-ant-mine" };
+  return { ...made, claudeDir, runs };
+}
+
+test("disconnect claude signs out in the app's folder, deletes it and unsets it", async () => {
+  const { deps, envFile, read, claudeDir, runs } = claudeSetup("claude-out");
+  await disconnect("claude", deps);
+  assert.equal(runs.length, 1);
+  assert.deepEqual(runs[0]?.args, ["auth", "logout"]);
+  assert.equal(runs[0]?.cwd, claudeDir);
+  assert.equal(runs[0]?.existed, true, "signs out before deleting");
+  assert.equal(runs[0]?.env.CLAUDE_CONFIG_DIR, claudeDir);
+  assert.equal(runs[0]?.env.ANTHROPIC_API_KEY, undefined);
+  assert.equal(existsSync(claudeDir), false);
+  assert.ok(!read().includes("CLAUDE_CONFIG_DIR_FOR_APP"));
+  const status = await statusOf("claude", reload(envFile));
+  assert.equal(status.linked, false);
+  assert.equal(status.usageRead, false, "your own Claude Code sign-in isn't read either");
+});
+
+test("disconnect claude says so when Claude Code couldn't sign out", async () => {
+  const { deps, claudeDir, printed } = claudeSetup("claude-fail", 1);
+  await disconnect("claude", deps);
+  assert.equal(existsSync(claudeDir), false);
+  assert.match(printed.join("\n"), /auth logout.*didn't finish/);
+});
+
+test("disconnect claude never signs out of or deletes a folder the app didn't make its own", async () => {
+  const { deps, claudeDir, read, runs, printed } = claudeSetup("claude-mine");
+  // The person's own Claude Code folder, and then a folder that holds it.
+  for (const own of [claudeDir, path.join(claudeDir, "nested")]) {
+    mkdirSync(own, { recursive: true });
+    deps.env.CLAUDE_CONFIG_DIR = own;
+    deps.env.CLAUDE_CONFIG_DIR_FOR_APP = claudeDir;
+    await disconnect("claude", deps);
+    assert.equal(runs.length, 0);
+    assert.equal(existsSync(path.join(claudeDir, "settings.json")), true);
+    assert.match(printed.join("\n"), /left .*claude-mine.* as it is/);
+  }
+  assert.ok(!read().includes("CLAUDE_CONFIG_DIR_FOR_APP"));
+});
+
+test("disconnect says when a key is also set outside .env, or none was saved", async () => {
+  const { deps, printed, envFile } = setup();
+  deps.env = reload(envFile, { OPENAI_API_KEY: "from-shell" });
+  await disconnect("openai", deps);
+  assert.match(printed.join("\n"), /OPENAI_API_KEY is also set outside/);
+
+  const none = setup();
+  await disconnect("gemini", none.deps);
+  assert.match(none.printed.join("\n"), /no .*GEMINI_API_KEY/i);
+  assert.equal(none.read(), "# My settings\nAPP_CONFIG=\nOPENAI_API_KEY=old\n");
+  await assert.rejects(disconnect("nope", none.deps), /isn't a provider to connect/);
 });

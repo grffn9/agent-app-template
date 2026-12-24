@@ -63,6 +63,18 @@ Google forbids other apps using Gemini CLI and Antigravity sign-ins, and OpenAI 
 
 The OpenRouter backends in `config/connections.yaml` keep prompts away from providers that store them (`provider: { data_collection: deny }`). One uses OpenRouter's web search (`plugins: [{ id: web }]`), and one runs Claude Code through OpenRouter, so agent mode works on an OpenRouter key too.
 
+### Disconnect
+
+```bash
+npm start -- disconnect <provider>
+```
+
+`disconnect` takes the same provider names and removes what `connect` saved from `.env`; `status` then shows the provider as not linked. For Claude it first runs `claude auth logout` in the app's own folder and deletes that folder. It never signs out of or deletes your own Claude Code folder.
+
+A removed key or token still works at its provider until you revoke it there, so `disconnect` prints where. For OpenRouter that is your [OpenRouter settings](https://openrouter.ai/settings/keys).
+
+Copilot, Claude and the Claude API can also run on their CLI's own sign-in, so `disconnect` lists them in `APP_DISCONNECTED` in `.env` and the app stops using them. Connecting one again takes it off the list, or edit the list to go back to the CLI's sign-in. `disconnect` can't remove a key your shell sets outside `.env`, but it tells you about it.
+
 ## Ask
 
 ```bash
