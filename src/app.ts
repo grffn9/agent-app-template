@@ -1,5 +1,6 @@
 import path from "node:path";
 import {
+  checkBackend,
   CLI_ADAPTERS,
   defaultAdapters,
   defaultReaders,
@@ -21,6 +22,7 @@ import type {
   Provider,
   RunEvent,
 } from "model-backends";
+import { requireConnection } from "./disconnected.ts";
 
 type Env = Record<string, string | undefined>;
 
@@ -60,6 +62,8 @@ export type UsageReport =
   | { source: "none"; reason: string };
 
 export interface AccountStatus extends Provider {
+  /** You disconnected it, so the app ignores its CLI's own sign-in until you connect it again. */
+  disconnected: boolean;
   usage: UsageReport;
 }
 
@@ -70,6 +74,8 @@ export interface AccountStatus extends Provider {
 export class App {
   readonly connections: ParsedConnections;
   private readonly env: Env;
+  /** The ids of the backends "disconnect" turned off. */
+  private readonly turnedOff: Set<string>;
   private readonly adapters: Record<string, Adapter>;
   private readonly ledger: UsageLedger;
   private readonly live: LiveUsage;
@@ -81,9 +87,12 @@ export class App {
     const configFile =
       options.configFile ??
       path.resolve(ROOT, this.env.APP_CONFIG || path.join("config", "connections.yaml"));
-    this.connections = loadConnections(configFile, this.env, {
+    const loaded = loadConnections(configFile, this.env, {
       adapters: Object.keys(options.adapters ?? {}),
     });
+    const { backends, changed } = requireConnection(loaded.backends, this.env);
+    this.connections = { ...loaded, backends };
+    this.turnedOff = changed;
     this.adapters = defaultAdapters(options.adapters);
     const dataDir = options.dataDir ?? path.resolve(ROOT, this.env.APP_DATA_DIR || "data");
     this.ledger = new UsageLedger(
@@ -112,8 +121,7 @@ export class App {
   async *ask(prompt: string | ChatMessage[], options: AskOptions = {}): AsyncGenerator<RunEvent> {
     const messages: ChatMessage[] =
       typeof prompt === "string" ? [{ role: "user", content: prompt }] : prompt;
-    const accounts = [...this.connections.accounts.values()].filter((a) => a.liveUsage);
-    await this.live.refresh(accounts);
+    await this.refreshUsage();
     yield* runWithFallback({
       backends: this.candidates(options),
       adapters: this.adapters,
@@ -136,8 +144,7 @@ export class App {
 
   /** Each account: whether it is linked, how to link it, and its real usage numbers if any. */
   async status(): Promise<AccountStatus[]> {
-    const accounts = [...this.connections.accounts.values()];
-    await this.live.refresh(accounts.filter((account) => account.liveUsage));
+    await this.refreshUsage();
     const providers = describeProviders(this.connections, {
       env: this.env,
       source: (name) => (this.env[name] ? "environment" : null),
@@ -146,8 +153,33 @@ export class App {
     });
     return providers.map((provider) => {
       const account = this.connections.accounts.get(provider.account);
-      return { ...provider, usage: account ? this.usage(account.id) : noNumbers("") };
+      const disconnected = this.isOff(provider.account);
+      return {
+        ...provider,
+        disconnected,
+        reason: disconnected ? "You disconnected it" : provider.reason,
+        usage: account ? this.usage(account.id) : noNumbers(""),
+      };
     });
+  }
+
+  /** Whether disconnect turned off every way to use an account. */
+  private isOff(accountId: string): boolean {
+    const own = this.connections.backends.filter((backend) => backend.account === accountId);
+    return (
+      own.length > 0 &&
+      own.every(
+        (backend) =>
+          this.turnedOff.has(backend.id) &&
+          !checkBackend(backend, this.env, this.hasCommand).available,
+      )
+    );
+  }
+
+  /** Reads live usage, but never with the sign-in of an account you disconnected. */
+  private async refreshUsage(): Promise<void> {
+    const accounts = [...this.connections.accounts.values()];
+    await this.live.refresh(accounts.filter((a) => a.liveUsage && !this.isOff(a.id)));
   }
 
   private usage(accountId: string): UsageReport {
@@ -163,6 +195,7 @@ export class App {
     if (account.limits.length) {
       return { source: "your caps", limits: this.ledger.headroom(account, this.now()).limits };
     }
+    if (this.isOff(accountId)) return noNumbers("You disconnected it");
     return noNumbers(
       account.liveUsage
         ? "Usage has not been read yet"

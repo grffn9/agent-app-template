@@ -1,7 +1,9 @@
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import os from "node:os";
 import path from "node:path";
+import { parseEnv } from "node:util";
 import crossSpawn from "cross-spawn";
 import {
   ClaudeLogin,
@@ -24,6 +26,12 @@ import type {
   RunCommand,
 } from "model-backends";
 import { ROOT } from "./app.ts";
+import {
+  CLAUDE_FOLDER_VAR,
+  DISCONNECTED_VAR,
+  FALLS_BACK_TO_CLI,
+  disconnectedProviders,
+} from "./disconnected.ts";
 import { updateEnvFile } from "./env-file.ts";
 
 type Env = Record<string, string | undefined>;
@@ -34,7 +42,6 @@ export const COPILOT_VARS = {
   refresh: "COPILOT_GITHUB_REFRESH_TOKEN",
   expiresAt: "COPILOT_GITHUB_TOKEN_EXPIRES_AT",
 } as const;
-export const CLAUDE_FOLDER_VAR = "CLAUDE_CONFIG_DIR_FOR_APP";
 /** OpenRouter's sign-in codes last 10 minutes, so the callback is waited for that long. */
 const CALLBACK_TIMEOUT_MS = 10 * 60_000;
 
@@ -48,7 +55,7 @@ export interface ConnectDeps {
   readSecret: (question: string) => Promise<string>;
   /** Calls to providers. Defaults to fetch. */
   fetch?: FetchFn;
-  /** Runs a command attached to this terminal, for `claude auth login`. Returns its exit code. */
+  /** Runs a command attached to this terminal, for `claude auth login` and `logout`. Returns its exit code. */
   runInteractive?: (
     command: string,
     args: string[],
@@ -89,12 +96,22 @@ export function connectCommand(provider: CatalogProvider): string {
     : `${base}  (or --key to paste one)`;
 }
 
-function save(deps: ConnectDeps, values: Record<string, string | null>): void {
+function save(
+  deps: Pick<ConnectDeps, "env" | "envFile">,
+  values: Record<string, string | null>,
+): void {
   updateEnvFile(deps.envFile, values);
   for (const [name, value] of Object.entries(values)) {
     if (value === null) delete deps.env[name];
     else deps.env[name] = value;
   }
+}
+
+/** The .env change that takes a provider back off the disconnected list, if it is on it. */
+function reconnected(id: string, env: Env): Record<string, string | null> {
+  const off = disconnectedProviders(env);
+  if (!off.includes(id)) return {};
+  return { [DISCONNECTED_VAR]: off.filter((other) => other !== id).join(",") || null };
 }
 
 const relative = (file: string) => path.relative(process.cwd(), file) || file;
@@ -106,7 +123,7 @@ async function checkAndSave(
   extra: Record<string, string | null> = {},
 ): Promise<void> {
   const checked = await checkKey(provider.id, key, deps.fetch ? { fetch: deps.fetch } : {});
-  save(deps, { [provider.env]: key.trim(), ...extra });
+  save(deps, { [provider.env]: key.trim(), ...extra, ...reconnected(provider.id, deps.env) });
   deps.print(
     checked === "accepted"
       ? `Connected ${provider.label}: saved ${provider.env} in ${relative(deps.envFile)}.`
@@ -301,7 +318,7 @@ export async function connectClaude(deps: ConnectDeps): Promise<void> {
     throw new ConnectError("refused", "Claude Code didn't finish signing in: try again");
   }
   // Absolute: Claude Code runs from the sandbox folder, where a relative path would differ.
-  save(deps, { [CLAUDE_FOLDER_VAR]: folder });
+  save(deps, { [CLAUDE_FOLDER_VAR]: folder, ...reconnected("claude", deps.env) });
   deps.print(
     `Connected your Claude plan: ${CLAUDE_FOLDER_VAR} is set in ${relative(deps.envFile)}.`,
   );
@@ -323,6 +340,122 @@ export async function connect(id: string, deps: ConnectDeps, options: { key?: bo
       return connectClaude(deps);
     default:
       return connectKey(provider.id, deps);
+  }
+}
+
+const realPath = (file: string) => (existsSync(file) ? realpathSync(file) : path.resolve(file));
+
+/** Whether a folder is, or holds, one that isn't the app's Claude sign-in to delete. */
+function holdsOtherFiles(folder: string, env: Env): boolean {
+  const target = realPath(folder);
+  const others = [
+    os.homedir(),
+    path.join(os.homedir(), ".claude"),
+    env.CLAUDE_CONFIG_DIR?.trim(),
+    ROOT,
+    path.join(ROOT, "data"),
+    env.APP_DATA_DIR?.trim() && path.resolve(ROOT, env.APP_DATA_DIR.trim()),
+  ];
+  return others.some((other) => {
+    if (!other) return false;
+    const inside = path.relative(target, realPath(other));
+    return inside !== ".." && !inside.startsWith(`..${path.sep}`) && !path.isAbsolute(inside);
+  });
+}
+
+/**
+ * Signs Claude Code out of the app's own folder with `claude auth logout`, and deletes the folder.
+ * A folder set by hand to your own Claude Code folder, or one holding other files, is left alone.
+ */
+async function signOutClaude(deps: DisconnectDeps): Promise<void> {
+  const folder = claudeFolder(deps.env);
+  if (!existsSync(folder)) return;
+  if (holdsOtherFiles(folder, deps.env)) {
+    deps.print(`${relative(folder)} isn't only the app's, so disconnect left ${folder} as it is.`);
+    return;
+  }
+  const command = deps.claudeCommand ?? findCommand("claude", deps.env);
+  let code: number | null = null;
+  await new ClaudeLogin({
+    folder,
+    env: deps.env,
+    ...(command ? { command } : {}),
+    run: async (file, args, { cwd, env }) => {
+      code = await (deps.runInteractive ?? runInteractive)(file, args, { cwd, env });
+      return { code, stdout: "" };
+    },
+  }).signOut();
+  deps.print(`Deleted the app's Claude sign-in folder, ${relative(folder)}.`);
+  if (code !== 0) {
+    deps.print(
+      command
+        ? "claude auth logout didn't finish, so Claude may still list this sign-in."
+        : "Claude Code isn't installed here, so claude auth logout didn't run.",
+    );
+  }
+}
+
+/** Where to end a key or sign-in at its provider, which removing it from .env doesn't do. */
+function revokeHint(provider: CatalogProvider): string {
+  switch (provider.id) {
+    case "claude":
+      return "";
+    case "copilot":
+      return (
+        "The token may still work at GitHub. Revoke a sign-in at " +
+        "https://github.com/settings/apps/authorizations, or delete a pasted token at " +
+        "https://github.com/settings/personal-access-tokens"
+      );
+    case "openrouter":
+      return `The app's key still works at OpenRouter until you revoke it at ${provider.keyUrl}`;
+    default:
+      return `The key still works at ${provider.label} until you delete it at ${provider.keyUrl}`;
+  }
+}
+
+export type DisconnectDeps = Pick<
+  ConnectDeps,
+  "env" | "envFile" | "print" | "runInteractive" | "claudeCommand"
+>;
+
+/** Removes what connect saved for a provider, and stops the app using it until you reconnect. */
+export async function disconnect(id: string, deps: DisconnectDeps): Promise<void> {
+  const provider = catalogProvider(id);
+  const names =
+    id === "claude"
+      ? [CLAUDE_FOLDER_VAR]
+      : id === "copilot"
+        ? Object.values(COPILOT_VARS)
+        : [provider.env];
+  const file = existsSync(deps.envFile) ? parseEnv(readFileSync(deps.envFile, "utf8")) : {};
+  const saved = names.filter((name) => file[name]?.trim());
+  // Node's --env-file never replaces a variable the shell already sets.
+  const outside = names.filter((name) => deps.env[name]?.trim() && deps.env[name] !== file[name]);
+
+  if (id === "claude") await signOutClaude(deps);
+  const values: Record<string, string | null> = {};
+  for (const name of names) if (name in file) values[name] = null;
+  if (id in FALLS_BACK_TO_CLI) {
+    values[DISCONNECTED_VAR] = [...new Set([...disconnectedProviders(deps.env), id])].join(",");
+  }
+  if (Object.keys(values).length) save(deps, values);
+
+  const envFile = relative(deps.envFile);
+  deps.print(
+    saved.length
+      ? `Disconnected ${provider.label}: removed ${saved.join(", ")} from ${envFile}.`
+      : `There was no ${names[0]} in ${envFile} to remove.`,
+  );
+  const hint = saved.length ? revokeHint(provider) : "";
+  if (hint) deps.print(hint);
+  if (id in FALLS_BACK_TO_CLI) {
+    deps.print(
+      `This app won't use ${provider.label} until you connect it again, even if its CLI is signed ` +
+        `in (${DISCONNECTED_VAR} in ${envFile}).`,
+    );
+  }
+  for (const name of outside) {
+    deps.print(`${name} is also set outside ${envFile}, so the app still sees it: unset it there.`);
   }
 }
 

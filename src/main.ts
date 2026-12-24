@@ -9,17 +9,21 @@ import {
   connectCommand,
   connectHelp,
   describeMethods,
+  disconnect,
   refreshCopilot,
 } from "./connect.ts";
+import { DISCONNECTED_VAR } from "./disconnected.ts";
 
 const USAGE = `Usage:
   npm start -- status
   npm start -- connect <provider> [--key]
+  npm start -- disconnect <provider>
   npm start -- ask [--backend <id>] [--folder <path>] <prompt...>
 
 status   lists every account, whether it is linked, how to link it, and its usage
 connect  connects a provider and saves it to .env; --key pastes a key instead of signing in
 ${connectHelp().join("\n")}
+disconnect  removes what connect saved for a provider, and stops the app using it
 ask      runs the prompt on the first linked backend, falling back on a limit or outage
          --backend runs one backend only; --folder runs a CLI agent in that folder, tools on`;
 
@@ -53,7 +57,11 @@ function printStatus(accounts: AccountStatus[]): void {
       ? `linked (${account.ready}/${account.models} models)`
       : `not linked: ${account.reason}`;
     console.log(`${account.label} [${account.kind}]: ${state}`);
-    if (!account.linked) {
+    if (account.disconnected) {
+      console.log(
+        `  to use its CLI's own sign-in again, take it out of ${DISCONNECTED_VAR} in .env`,
+      );
+    } else if (!account.linked) {
       for (const key of account.keys.filter((key) => !key.set)) {
         console.log(`  set ${key.name} in .env${key.url ? ` (get one at ${key.url})` : ""}`);
       }
@@ -144,6 +152,15 @@ async function main(argv: string[]): Promise<number> {
       { env: process.env, envFile, print: (line) => console.log(line), readSecret },
       { key: Boolean(values.key) },
     );
+    return 0;
+  }
+  if (command === "disconnect") {
+    const [provider] = rest;
+    if (!provider) {
+      console.error(`disconnect needs a provider:\n${connectHelp().join("\n")}`);
+      return 1;
+    }
+    await disconnect(provider, { env: process.env, envFile, print: (line) => console.log(line) });
     return 0;
   }
   // A Copilot token from the device flow may expire: refresh it before Copilot runs.
