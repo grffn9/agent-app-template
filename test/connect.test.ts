@@ -4,8 +4,11 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
+  renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
@@ -23,6 +26,7 @@ import {
   refreshCopilot,
 } from "../src/connect.ts";
 import { App } from "../src/app.ts";
+import { CLAUDE_FOLDER_MARKER } from "../src/claude-folder.ts";
 import type { ConnectDeps } from "../src/connect.ts";
 import { updateEnvFile } from "../src/env-file.ts";
 
@@ -398,19 +402,36 @@ function fakeLogout(code: number | null = 0) {
   return { runs, runInteractive };
 }
 
+/** An app in a folder of its own, so no test touches this checkout's data/claude. */
 function claudeSetup(name: string, code: number | null = 0) {
+  const root = path.join(folder, `${name}-app`);
+  mkdirSync(root);
   const claudeDir = path.join(folder, name);
-  mkdirSync(claudeDir, { recursive: true });
-  writeFileSync(path.join(claudeDir, "settings.json"), "{}");
   const { runs, runInteractive } = fakeLogout(code);
-  const made = setup({ claudeCommand: "claude", runInteractive });
+  const made = setup({ claudeCommand: "claude", runInteractive, root });
   updateEnvFile(made.envFile, { CLAUDE_CONFIG_DIR_FOR_APP: claudeDir });
   made.deps.env = { ...reload(made.envFile), ANTHROPIC_API_KEY: "sk-ant-mine" };
-  return { ...made, claudeDir, runs };
+  return { ...made, claudeDir, runs, root };
+}
+
+/** Runs connect claude with a sign-in that writes what Claude Code does, or fails. */
+async function connectClaudeIn(deps: ConnectDeps, dir: string, loggedIn = true) {
+  await connect("claude", {
+    ...deps,
+    runInteractive: async () => {
+      mkdirSync(path.join(dir, "backups"), { recursive: true });
+      writeFileSync(path.join(dir, "backups", ".claude.json.backup.1700000000000"), "{}");
+      writeFileSync(path.join(dir, ".claude.json"), "{}");
+      writeFileSync(path.join(dir, ".credentials.json"), "{}");
+      return 0;
+    },
+    runCommand: async () => ({ code: 0, stdout: JSON.stringify({ loggedIn }) }),
+  });
 }
 
 test("disconnect claude signs out in the app's folder, deletes it and unsets it", async () => {
   const { deps, envFile, read, claudeDir, runs } = claudeSetup("claude-out");
+  await connectClaudeIn(deps, claudeDir);
   await disconnect("claude", deps);
   assert.equal(runs.length, 1);
   assert.deepEqual(runs[0]?.args, ["auth", "logout"]);
@@ -427,6 +448,7 @@ test("disconnect claude signs out in the app's folder, deletes it and unsets it"
 
 test("disconnect claude says so when Claude Code couldn't sign out", async () => {
   const { deps, claudeDir, printed } = claudeSetup("claude-fail", 1);
+  await connectClaudeIn(deps, claudeDir);
   await disconnect("claude", deps);
   assert.equal(existsSync(claudeDir), false);
   assert.match(printed.join("\n"), /auth logout.*didn't finish/);
@@ -434,6 +456,8 @@ test("disconnect claude says so when Claude Code couldn't sign out", async () =>
 
 test("disconnect claude never signs out of or deletes a folder the app didn't make its own", async () => {
   const { deps, claudeDir, read, runs, printed } = claudeSetup("claude-mine");
+  mkdirSync(claudeDir);
+  writeFileSync(path.join(claudeDir, "settings.json"), "{}");
   // The person's own Claude Code folder, and then a folder that holds it.
   for (const own of [claudeDir, path.join(claudeDir, "nested")]) {
     mkdirSync(own, { recursive: true });
@@ -445,6 +469,133 @@ test("disconnect claude never signs out of or deletes a folder the app didn't ma
     assert.match(printed.join("\n"), /left .*claude-mine.* as it is/);
   }
   assert.ok(!read().includes("CLAUDE_CONFIG_DIR_FOR_APP"));
+});
+
+/** Disconnects, and checks the folder was signed out of and nothing in it changed. */
+async function assertKept(made: ReturnType<typeof claudeSetup>, dir = made.claudeDir) {
+  const before = readdirSync(dir, { recursive: true }).sort();
+  await disconnect("claude", made.deps);
+  assert.equal(made.runs.length, 1);
+  assert.deepEqual(made.runs[0]?.args, ["auth", "logout"]);
+  assert.equal(made.runs[0]?.env.CLAUDE_CONFIG_DIR, dir);
+  assert.equal(made.runs[0]?.env.ANTHROPIC_API_KEY, undefined);
+  assert.deepEqual(readdirSync(dir, { recursive: true }).sort(), before);
+  assert.match(made.printed.join("\n"), /Kept .* and its files/);
+  assert.doesNotMatch(made.printed.join("\n"), /Deleted/);
+  assert.ok(!made.read().includes("CLAUDE_CONFIG_DIR_FOR_APP"));
+}
+
+test("disconnect claude signs out of a folder set by hand, but keeps your files in it", async () => {
+  // Connected through this app or not, a folder that already held something is never the app's.
+  for (const connected of [true, false]) {
+    const made = claudeSetup(`claude-by-hand-${connected}`);
+    mkdirSync(made.claudeDir);
+    writeFileSync(path.join(made.claudeDir, "notes.txt"), "mine");
+    if (connected) await connectClaudeIn(made.deps, made.claudeDir);
+    assert.equal(existsSync(path.join(made.claudeDir, CLAUDE_FOLDER_MARKER)), false);
+    await assertKept(made);
+    assert.equal(readFileSync(path.join(made.claudeDir, "notes.txt"), "utf8"), "mine");
+  }
+});
+
+test("disconnect claude keeps a folder connected before folders were marked", async () => {
+  const made = claudeSetup("claude-unmarked");
+  await connectClaudeIn(made.deps, made.claudeDir);
+  rmSync(path.join(made.claudeDir, CLAUDE_FOLDER_MARKER));
+  await assertKept(made);
+});
+
+for (const [index, file] of [
+  "settings.json",
+  "CLAUDE.md",
+  "projects/work/session.jsonl",
+  "backups/photo.jpg",
+].entries()) {
+  test(`disconnect claude keeps a folder it made that later gained ${file}`, async () => {
+    const made = claudeSetup(`claude-gained-${index}`);
+    await connectClaudeIn(made.deps, made.claudeDir);
+    const target = path.join(made.claudeDir, file);
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, "mine");
+    await assertKept(made);
+  });
+}
+
+test("disconnect claude keeps a folder whose marker names another folder or app", async () => {
+  const moved = claudeSetup("claude-moved");
+  const first = path.join(folder, "claude-moved-first");
+  moved.deps.env.CLAUDE_CONFIG_DIR_FOR_APP = first;
+  await connectClaudeIn(moved.deps, first);
+  renameSync(first, moved.claudeDir);
+  moved.deps.env.CLAUDE_CONFIG_DIR_FOR_APP = moved.claudeDir;
+  await assertKept(moved);
+
+  const shared = claudeSetup("claude-shared");
+  const otherApp = path.join(folder, "claude-other-app");
+  mkdirSync(otherApp);
+  await connectClaudeIn({ ...shared.deps, root: otherApp }, shared.claudeDir);
+  await assertKept(shared);
+});
+
+test("disconnect claude keeps a linked folder and what it links to", async () => {
+  // A junction needs no special rights on Windows; elsewhere the type is ignored.
+  const made = claudeSetup("claude-link");
+  const target = path.join(folder, "claude-link-target");
+  mkdirSync(target);
+  symlinkSync(target, made.claudeDir, "junction");
+  await connectClaudeIn(made.deps, made.claudeDir);
+  assert.equal(existsSync(path.join(target, CLAUDE_FOLDER_MARKER)), false);
+  await assertKept(made);
+
+  const byDefault = claudeSetup("claude-default-link");
+  const dir = path.join(byDefault.root, "data", "claude");
+  mkdirSync(path.dirname(dir));
+  symlinkSync(target, dir, "junction");
+  updateEnvFile(byDefault.envFile, { CLAUDE_CONFIG_DIR_FOR_APP: null });
+  delete byDefault.deps.env.CLAUDE_CONFIG_DIR_FOR_APP;
+  await assertKept(byDefault, dir);
+});
+
+test("disconnect claude says when a kept folder may still be signed in", async () => {
+  const made = claudeSetup("claude-kept-fail", 1);
+  mkdirSync(made.claudeDir);
+  await assertKept(made);
+  assert.match(made.printed.join("\n"), /didn't finish, so it may still be signed in/);
+});
+
+test("disconnect claude deletes the default data/claude folder, marked or not", async () => {
+  for (const marked of [true, false]) {
+    const { deps, envFile, root, runs, printed } = claudeSetup(`claude-default-${marked}`);
+    updateEnvFile(envFile, { CLAUDE_CONFIG_DIR_FOR_APP: null });
+    delete deps.env.CLAUDE_CONFIG_DIR_FOR_APP;
+    const dir = path.join(root, "data", "claude");
+    await connectClaudeIn(deps, dir);
+    writeFileSync(path.join(dir, "settings.json"), "{}");
+    if (!marked) rmSync(path.join(dir, CLAUDE_FOLDER_MARKER));
+    await disconnect("claude", deps);
+    assert.equal(runs.length, 1);
+    assert.equal(existsSync(dir), false);
+    assert.equal(existsSync(path.dirname(dir)), true);
+    assert.match(printed.join("\n"), /Deleted the app's Claude sign-in folder/);
+  }
+});
+
+test("connect claude marks a folder it found empty, and a failed sign-in keeps the mark", async () => {
+  const { deps, claudeDir, printed } = claudeSetup("claude-empty");
+  mkdirSync(claudeDir);
+  await assert.rejects(connectClaudeIn(deps, claudeDir, false), /didn't finish signing in/);
+  assert.equal(existsSync(path.join(claudeDir, CLAUDE_FOLDER_MARKER)), true);
+  await connectClaudeIn(deps, claudeDir);
+  await disconnect("claude", deps);
+  assert.equal(existsSync(claudeDir), false);
+  assert.match(printed.join("\n"), /Deleted/);
+});
+
+test("connect claude never marks your own Claude Code folder, even an empty one", async () => {
+  const { deps, claudeDir } = claudeSetup("claude-own-empty");
+  deps.env.CLAUDE_CONFIG_DIR = claudeDir;
+  await connectClaudeIn(deps, claudeDir);
+  assert.equal(existsSync(path.join(claudeDir, CLAUDE_FOLDER_MARKER)), false);
 });
 
 test("disconnect says when a key is also set outside .env, or none was saved", async () => {

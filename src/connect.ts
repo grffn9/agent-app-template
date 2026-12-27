@@ -26,6 +26,7 @@ import type {
   RunCommand,
 } from "model-backends";
 import { ROOT } from "./app.ts";
+import { DEFAULT_CLAUDE_FOLDER, canDeleteClaudeFolder, markClaudeFolder } from "./claude-folder.ts";
 import {
   CLAUDE_FOLDER_VAR,
   DISCONNECTED_VAR,
@@ -50,6 +51,8 @@ export interface ConnectDeps {
   env: Env;
   /** The .env file keys and sign-ins are saved to. */
   envFile: string;
+  /** The app's folder, which data/claude is in. Defaults to this repo. */
+  root?: string;
   print: (line: string) => void;
   /** Asks for a key without echoing it. */
   readSecret: (question: string) => Promise<string>;
@@ -284,8 +287,8 @@ const runInteractive: NonNullable<ConnectDeps["runInteractive"]> = (command, arg
   });
 
 /** The app's own Claude Code config folder. */
-export function claudeFolder(env: Env): string {
-  return path.resolve(ROOT, env[CLAUDE_FOLDER_VAR]?.trim() || path.join("data", "claude"));
+export function claudeFolder(env: Env, root = ROOT): string {
+  return path.resolve(root, env[CLAUDE_FOLDER_VAR]?.trim() || DEFAULT_CLAUDE_FOLDER);
 }
 
 /**
@@ -301,8 +304,11 @@ export async function connectClaude(deps: ConnectDeps): Promise<void> {
       "Install Claude Code first: npm install -g @anthropic-ai/claude-code",
     );
   }
-  const folder = claudeFolder(deps.env);
+  const root = deps.root ?? ROOT;
+  const folder = claudeFolder(deps.env, root);
   mkdirSync(folder, { recursive: true });
+  // Before signing in, which fills the folder: disconnect deletes only a folder marked here.
+  if (!holdsOtherFiles(folder, deps.env, root)) markClaudeFolder(folder, root);
   deps.print(`Signing in to Claude Code in ${relative(folder)}`);
   await (deps.runInteractive ?? runInteractive)(command, ["auth", "login", "--claudeai"], {
     cwd: folder,
@@ -346,15 +352,15 @@ export async function connect(id: string, deps: ConnectDeps, options: { key?: bo
 const realPath = (file: string) => (existsSync(file) ? realpathSync(file) : path.resolve(file));
 
 /** Whether a folder is, or holds, one that isn't the app's Claude sign-in to delete. */
-function holdsOtherFiles(folder: string, env: Env): boolean {
+function holdsOtherFiles(folder: string, env: Env, root: string): boolean {
   const target = realPath(folder);
   const others = [
     os.homedir(),
     path.join(os.homedir(), ".claude"),
     env.CLAUDE_CONFIG_DIR?.trim(),
-    ROOT,
-    path.join(ROOT, "data"),
-    env.APP_DATA_DIR?.trim() && path.resolve(ROOT, env.APP_DATA_DIR.trim()),
+    root,
+    path.join(root, "data"),
+    env.APP_DATA_DIR?.trim() && path.resolve(root, env.APP_DATA_DIR.trim()),
   ];
   return others.some((other) => {
     if (!other) return false;
@@ -364,33 +370,52 @@ function holdsOtherFiles(folder: string, env: Env): boolean {
 }
 
 /**
- * Signs Claude Code out of the app's own folder with `claude auth logout`, and deletes the folder.
- * A folder set by hand to your own Claude Code folder, or one holding other files, is left alone.
+ * Signs Claude Code out of the app's own folder with `claude auth logout`, and deletes the folder
+ * when it is certainly the app's: one set by hand that holds anything else is signed out of and
+ * kept. Your own Claude Code folder, or one holding it, isn't even signed out of.
  */
 async function signOutClaude(deps: DisconnectDeps): Promise<void> {
-  const folder = claudeFolder(deps.env);
+  const root = deps.root ?? ROOT;
+  const folder = claudeFolder(deps.env, root);
   if (!existsSync(folder)) return;
-  if (holdsOtherFiles(folder, deps.env)) {
+  if (holdsOtherFiles(folder, deps.env, root)) {
     deps.print(`${relative(folder)} isn't only the app's, so disconnect left ${folder} as it is.`);
     return;
   }
   const command = deps.claudeCommand ?? findCommand("claude", deps.env);
+  const logout = deps.runInteractive ?? runInteractive;
+  const deletes = canDeleteClaudeFolder(folder, root);
   let code: number | null = null;
-  await new ClaudeLogin({
-    folder,
-    env: deps.env,
-    ...(command ? { command } : {}),
-    run: async (file, args, { cwd, env }) => {
-      code = await (deps.runInteractive ?? runInteractive)(file, args, { cwd, env });
-      return { code, stdout: "" };
-    },
-  }).signOut();
-  deps.print(`Deleted the app's Claude sign-in folder, ${relative(folder)}.`);
+  if (deletes) {
+    await new ClaudeLogin({
+      folder,
+      env: deps.env,
+      ...(command ? { command } : {}),
+      run: async (file, args, { cwd, env }) => {
+        code = await logout(file, args, { cwd, env });
+        return { code, stdout: "" };
+      },
+    }).signOut();
+    deps.print(`Deleted the app's Claude sign-in folder, ${relative(folder)}.`);
+  } else {
+    // ClaudeLogin's signOut always deletes the folder, so only the logout is run here.
+    if (command) {
+      code = await logout(command, ["auth", "logout"], {
+        cwd: folder,
+        env: claudeLoginEnv(folder, deps.env),
+      });
+    }
+    deps.print(
+      `Kept ${folder} and its files, since they may not be only the app's. ` +
+        "Delete it yourself if you don't need it.",
+    );
+  }
   if (code !== 0) {
+    const left = deletes ? "Claude may still list this sign-in" : "it may still be signed in";
     deps.print(
       command
-        ? "claude auth logout didn't finish, so Claude may still list this sign-in."
-        : "Claude Code isn't installed here, so claude auth logout didn't run.",
+        ? `claude auth logout didn't finish, so ${left}.`
+        : `Claude Code isn't installed here, so claude auth logout didn't run and ${left}.`,
     );
   }
 }
@@ -415,7 +440,7 @@ function revokeHint(provider: CatalogProvider): string {
 
 export type DisconnectDeps = Pick<
   ConnectDeps,
-  "env" | "envFile" | "print" | "runInteractive" | "claudeCommand"
+  "env" | "envFile" | "root" | "print" | "runInteractive" | "claudeCommand"
 >;
 
 /** Removes what connect saved for a provider, and stops the app using it until you reconnect. */

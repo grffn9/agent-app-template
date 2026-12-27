@@ -69,7 +69,7 @@ The OpenRouter backends in `config/connections.yaml` keep prompts away from prov
 npm start -- disconnect <provider>
 ```
 
-`disconnect` takes the same provider names and removes what `connect` saved from `.env`; `status` then shows the provider as not linked. For Claude it first runs `claude auth logout` in the app's own folder and deletes that folder. It never signs out of or deletes your own Claude Code folder.
+`disconnect` takes the same provider names and removes what `connect` saved from `.env`; `status` then shows the provider as not linked. For Claude it first runs `claude auth logout` in the app's own folder. It then deletes `data/claude`, or a `CLAUDE_CONFIG_DIR_FOR_APP` folder that `connect` made or found empty and that still holds only the sign-in. Any other folder is signed out of but kept with its files, so set `CLAUDE_CONFIG_DIR_FOR_APP` only to a folder that is just for this app. `disconnect` never signs out of or deletes your own Claude Code folder.
 
 A removed key or token still works at its provider until you revoke it there, so `disconnect` prints where. For OpenRouter that is your [OpenRouter settings](https://openrouter.ai/settings/keys).
 
