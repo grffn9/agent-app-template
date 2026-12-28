@@ -109,6 +109,29 @@ function save(
   }
 }
 
+/**
+ * Saves what connect got, and returns a warning for each value the app won't use, because the
+ * shell sets that variable to something else, if only to nothing: Node's --env-file never replaces
+ * one that is already set. Warn after saying what was saved.
+ */
+function saveConnection(
+  deps: Pick<ConnectDeps, "env" | "envFile">,
+  values: Record<string, string | null>,
+): string[] {
+  // Compared before saving, which replaces the shell's values in env.
+  const file = readEnvFile(deps.envFile);
+  const outside = Object.entries(values).filter(([name, value]) => {
+    const current = deps.env[name];
+    return current !== undefined && current !== file[name] && current.trim() !== (value ?? "");
+  });
+  save(deps, values);
+  const envFile = relative(deps.envFile);
+  return outside.map(
+    ([name]) =>
+      `${name} is also set outside ${envFile}, so the app uses that value instead: unset it there.`,
+  );
+}
+
 /** The .env change that takes a provider back off the disconnected list, if it is on it. */
 function reconnected(id: string, env: Env): Record<string, string | null> {
   const off = disconnectedProviders(env);
@@ -125,13 +148,18 @@ async function checkAndSave(
   extra: Record<string, string | null> = {},
 ): Promise<void> {
   const checked = await checkKey(provider.id, key, deps.fetch ? { fetch: deps.fetch } : {});
-  save(deps, { [provider.env]: key.trim(), ...extra, ...reconnected(provider.id, deps.env) });
+  const warnings = saveConnection(deps, {
+    [provider.env]: key.trim(),
+    ...extra,
+    ...reconnected(provider.id, deps.env),
+  });
   deps.print(
     checked === "accepted"
       ? `Connected ${provider.label}: saved ${provider.env} in ${relative(deps.envFile)}.`
       : `Saved ${provider.env} in ${relative(deps.envFile)}, but ${provider.label} couldn't be ` +
           "reached to check it. Run status once you're online.",
   );
+  warnings.forEach((warning) => deps.print(warning));
 }
 
 /** Asks for a key, checks it with a request that bills nothing, and saves it to .env. */
@@ -341,10 +369,14 @@ export async function connectClaude(deps: ConnectDeps): Promise<void> {
     throw new ConnectError("refused", "Claude Code didn't finish signing in: try again");
   }
   // Absolute: Claude Code runs from the sandbox folder, where a relative path would differ.
-  save(deps, { [CLAUDE_FOLDER_VAR]: folder, ...reconnected("claude", deps.env) });
+  const warnings = saveConnection(deps, {
+    [CLAUDE_FOLDER_VAR]: folder,
+    ...reconnected("claude", deps.env),
+  });
   deps.print(
     `Connected your Claude plan: ${CLAUDE_FOLDER_VAR} is set in ${relative(deps.envFile)}.`,
   );
+  warnings.forEach((warning) => deps.print(warning));
 }
 
 /** Connects one provider, the way it prefers, or by a pasted key with `key`. */

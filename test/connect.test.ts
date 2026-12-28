@@ -718,3 +718,88 @@ test("disconnect says when a key is also set outside .env, or none was saved", a
   assert.equal(none.read(), "# My settings\nAPP_CONFIG=\nOPENAI_API_KEY=old\n");
   await assert.rejects(disconnect("nope", none.deps), /isn't a provider to connect/);
 });
+
+/** The variables connect warned that the shell overrides. */
+function overridden(printed: string[]) {
+  const warning = /^(\w+) is also set outside .* unset it there/;
+  return printed.flatMap((line) => warning.exec(line)?.[1] ?? []);
+}
+
+test("connect warns when the shell's key will be used instead of the saved one", async () => {
+  const { deps, envFile, printed, read } = setup({ fetch: provider(() => ({})).fetch });
+  deps.env = reload(envFile, { OPENAI_API_KEY: "from-shell" });
+  await connect("openai", deps);
+  assert.match(read(), new RegExp(`OPENAI_API_KEY=${OPENAI_KEY}`));
+  assert.match(printed.at(-2) ?? "", /Connected OpenAI/);
+  assert.deepEqual(overridden(printed.slice(-1)), ["OPENAI_API_KEY"]);
+  assert.ok(!/from-shell|sk-proj-/.test(printed.join("\n")), "no key is ever printed");
+
+  // Node keeps even an empty value the shell sets.
+  const empty = setup({ fetch: provider(() => ({ status: 503 })).fetch });
+  empty.deps.env = reload(empty.envFile, { OPENAI_API_KEY: "" });
+  await connect("openai", empty.deps);
+  assert.deepEqual(overridden(empty.printed), ["OPENAI_API_KEY"]);
+});
+
+test("connect doesn't warn when it replaces .env's key or the shell has the same one", async () => {
+  for (const shell of [{}, { OPENAI_API_KEY: OPENAI_KEY }]) {
+    const { deps, envFile, printed } = setup({ fetch: provider(() => ({})).fetch });
+    deps.env = reload(envFile, shell);
+    await connect("openai", deps);
+    assert.deepEqual(overridden(printed), []);
+  }
+});
+
+test("connect copilot warns only about what the shell sets", async () => {
+  const fake = provider((request) => {
+    if (request.url.endsWith("/login/device/code")) {
+      return {
+        json: {
+          device_code: "dev",
+          user_code: "WXYZ-1234",
+          verification_uri: "https://github.com/login/device",
+          interval: 5,
+          expires_in: 900,
+        },
+      };
+    }
+    return request.url.endsWith("/login/oauth/access_token")
+      ? { json: { access_token: `ghu_${"t".repeat(36)}` } }
+      : { json: { login: "ann" } };
+  });
+  const saved =
+    "GITHUB_APP_CLIENT_ID=Iv1.app\nCOPILOT_GITHUB_TOKEN=ghu_old\n" +
+    "COPILOT_GITHUB_REFRESH_TOKEN=ghr_old\nAPP_DISCONNECTED=copilot\n";
+  const cases: [Record<string, string>, string[]][] = [
+    [{}, []],
+    [{ COPILOT_GITHUB_TOKEN: "ghu_shell" }, ["COPILOT_GITHUB_TOKEN"]],
+    // Connecting takes these two out of .env, which leaves the shell's in use.
+    [
+      { COPILOT_GITHUB_REFRESH_TOKEN: "ghr_shell", APP_DISCONNECTED: "copilot,claude" },
+      ["COPILOT_GITHUB_REFRESH_TOKEN", "APP_DISCONNECTED"],
+    ],
+  ];
+  for (const [shell, expected] of cases) {
+    const { deps, envFile, printed } = setup({ fetch: fake.fetch, wait: async () => {} });
+    writeFileSync(envFile, saved);
+    deps.env = reload(envFile, shell);
+    await connect("copilot", deps);
+    assert.deepEqual(overridden(printed), expected);
+  }
+});
+
+test("connect claude warns when the shell's folder will be used instead of the saved one", async () => {
+  const { deps, claudeDir, envFile, printed, root } = claudeSetup("claude-shell");
+  await connectClaudeIn(deps, claudeDir);
+  // The shell sets the very folder that is saved.
+  updateEnvFile(envFile, { CLAUDE_CONFIG_DIR_FOR_APP: null });
+  deps.env = reload(envFile, { CLAUDE_CONFIG_DIR_FOR_APP: claudeDir });
+  await connectClaudeIn(deps, claudeDir);
+  assert.deepEqual(overridden(printed), []);
+
+  // Claude Code would look for a relative folder from the sandbox, not from the app.
+  deps.env = reload(envFile, { CLAUDE_CONFIG_DIR_FOR_APP: "shell-claude" });
+  await connectClaudeIn(deps, path.join(root, "shell-claude"));
+  assert.match(printed.at(-2) ?? "", /Connected your Claude plan/);
+  assert.deepEqual(overridden(printed), ["CLAUDE_CONFIG_DIR_FOR_APP"]);
+});
