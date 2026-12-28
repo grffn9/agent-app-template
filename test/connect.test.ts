@@ -742,7 +742,8 @@ test("connect warns when the shell's key will be used instead of the saved one",
 });
 
 test("connect doesn't warn when it replaces .env's key or the shell has the same one", async () => {
-  for (const shell of [{}, { OPENAI_API_KEY: OPENAI_KEY }]) {
+  const shells: Record<string, string>[] = [{}, { OPENAI_API_KEY: OPENAI_KEY }];
+  for (const shell of shells) {
     const { deps, envFile, printed } = setup({ fetch: provider(() => ({})).fetch });
     deps.env = reload(envFile, shell);
     await connect("openai", deps);
