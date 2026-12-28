@@ -59,6 +59,8 @@ Gemini API (free) [free]: not linked: Set GEMINI_API_KEY
 
 `--key` pastes a key instead of signing in, such as an OpenRouter key or a fine-grained GitHub token with the Copilot Requests permission (`connect copilot --key`). A pasted key isn't echoed, and can be piped in. Each key is checked first with a request that bills nothing; a key the provider refuses, or another provider's key ("That looks like an Anthropic key"), isn't saved. When the provider can't be reached, the key is saved and `connect` says it wasn't checked.
 
+Node misses the first variable of a `.env` saved with a byte-order mark, as some Windows editors do. The app reads it anyway and warns you; `connect` and `disconnect` drop the mark when they change the file.
+
 Google forbids other apps using Gemini CLI and Antigravity sign-ins, and OpenAI (ChatGPT plans through Codex) and xAI (SuperGrok) haven't approved it, so those connect with API keys. Codex and Antigravity still work through their own CLI's sign-in on your machine.
 
 The OpenRouter backends in `config/connections.yaml` keep prompts away from providers that store them (`provider: { data_collection: deny }`). One uses OpenRouter's web search (`plugins: [{ id: web }]`), and one runs Claude Code through OpenRouter, so agent mode works on an OpenRouter key too.

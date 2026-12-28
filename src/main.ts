@@ -13,6 +13,7 @@ import {
   refreshCopilot,
 } from "./connect.ts";
 import { DISCONNECTED_VAR } from "./disconnected.ts";
+import { restoreFirstVariable } from "./env-file.ts";
 
 const USAGE = `Usage:
   npm start -- status
@@ -141,6 +142,13 @@ async function main(argv: string[]): Promise<number> {
   }
 
   const envFile = path.join(ROOT, ".env");
+  const restored = restoreFirstVariable(process.env);
+  if (restored) {
+    console.error(
+      `Your .env starts with a byte-order mark, which hides its first variable, ${restored}, from ` +
+        "Node. The app used it anyway; save .env as UTF-8 without a BOM to fix it.",
+    );
+  }
   if (command === "connect") {
     const [provider] = rest;
     if (!provider) {

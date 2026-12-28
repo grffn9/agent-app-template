@@ -1,9 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { parseEnv } from "node:util";
 import crossSpawn from "cross-spawn";
 import {
   ClaudeLogin,
@@ -33,7 +32,7 @@ import {
   FALLS_BACK_TO_CLI,
   disconnectedProviders,
 } from "./disconnected.ts";
-import { updateEnvFile } from "./env-file.ts";
+import { readEnvFile, updateEnvFile } from "./env-file.ts";
 
 type Env = Record<string, string | undefined>;
 
@@ -452,7 +451,7 @@ export async function disconnect(id: string, deps: DisconnectDeps): Promise<void
       : id === "copilot"
         ? Object.values(COPILOT_VARS)
         : [provider.env];
-  const file = existsSync(deps.envFile) ? parseEnv(readFileSync(deps.envFile, "utf8")) : {};
+  const file = readEnvFile(deps.envFile);
   const saved = names.filter((name) => file[name]?.trim());
   // Node's --env-file never replaces a variable the shell already sets.
   const outside = names.filter((name) => deps.env[name]?.trim() && deps.env[name] !== file[name]);
