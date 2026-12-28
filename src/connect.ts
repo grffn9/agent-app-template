@@ -166,16 +166,33 @@ export async function connectOpenRouter(deps: ConnectDeps): Promise<void> {
   const result = new Promise<string>((resolve, reject) => {
     settle = { resolve, reject };
   });
+  let expectedState: string | null = null;
   let handled = false;
   const server = http.createServer((request, response) => {
-    const url = new URL(request.url ?? "/", "http://localhost");
+    const url = URL.parse(request.url ?? "/", "http://localhost");
+    if (!url) {
+      response.writeHead(400, { "content-type": "text/plain" }).end("Bad request");
+      return;
+    }
     if (url.pathname !== "/callback" || handled) {
       response.writeHead(404, { "content-type": "text/plain" }).end("Not found");
       return;
     }
-    handled = true;
     const code = url.searchParams.get("code") ?? "";
-    const state = url.searchParams.get("state") ?? "";
+    const state = url.searchParams.get("state");
+    // Only this sign-in's own callback uses up the one try; anything else leaves it waiting.
+    if (!state || state !== expectedState) {
+      response
+        .writeHead(400, { "content-type": "text/html; charset=utf-8" })
+        .end(
+          page(
+            "Not connected",
+            "This isn't the sign-in the app is waiting for. Open the link it printed to sign in.",
+          ),
+        );
+      return;
+    }
+    handled = true;
     signIns.finish(code, state).then(
       (key) => {
         response
@@ -203,6 +220,7 @@ export async function connectOpenRouter(deps: ConnectDeps): Promise<void> {
   try {
     const { port } = server.address() as AddressInfo;
     const url = signIns.start(`http://localhost:${port}/callback`);
+    expectedState = new URL(url).searchParams.get("state");
     deps.print("Open this link to sign in to OpenRouter and approve a key for this app:");
     deps.print(url);
     deps.onSignInUrl?.(url);

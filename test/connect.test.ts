@@ -11,6 +11,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
@@ -152,21 +153,128 @@ test("connect openrouter signs in with PKCE through a localhost callback", async
   assert.match(page, /OpenRouter is connected/);
 });
 
-test("an OpenRouter callback with the wrong state saves nothing", async () => {
-  const fake = provider(() => ({ json: { key: OPENROUTER_KEY } }));
+/** Sends a request path exactly as written, which fetch would tidy up, and gives the status. */
+function rawStatus(port: string, requestPath: string): Promise<number | undefined> {
+  return new Promise((resolve, reject) => {
+    http
+      .get({ host: "127.0.0.1", port, path: requestPath, agent: false }, (response) => {
+        response.resume();
+        resolve(response.statusCode);
+      })
+      .on("error", reject);
+  });
+}
+
+/** Runs the OpenRouter sign-in while `visit` plays the browser, given the server's port and state. */
+async function signInWith(
+  visit: (port: string, state: string) => Promise<void>,
+  overrides: Partial<ConnectDeps> = {},
+) {
+  const fake = provider((request) =>
+    request.url.endsWith("/auth/keys") ? { json: { key: OPENROUTER_KEY } } : { json: {} },
+  );
+  let visited: Promise<void> | undefined;
   const { deps, read } = setup({
     fetch: fake.fetch,
+    callbackTimeoutMs: 5_000,
     onSignInUrl: (url) => {
-      const callback = new URL(new URL(url).searchParams.get("callback_url") ?? "");
-      callback.hostname = "127.0.0.1";
-      callback.searchParams.set("code", "c");
-      callback.searchParams.set("state", "forged");
-      void fetch(callback);
+      const link = new URL(url);
+      const { port } = new URL(link.searchParams.get("callback_url") ?? "");
+      visited = visit(port, link.searchParams.get("state") ?? "");
+      visited.catch(() => {}); // Awaited below, once connect has settled.
     },
+    ...overrides,
   });
-  await assert.rejects(connect("openrouter", deps), /expired or was already used/);
+  const error = await connect("openrouter", deps).then(
+    () => undefined,
+    (reason: Error) => reason,
+  );
+  await visited;
+  return { error, read, seen: fake.seen };
+}
+
+test("an OpenRouter callback with the wrong state saves nothing", async () => {
+  const { error, read, seen } = await signInWith(
+    async (port) => {
+      assert.equal(await rawStatus(port, "/callback?code=c&state=forged"), 400);
+    },
+    { callbackTimeoutMs: 300 },
+  );
+  assert.match(error?.message ?? "", /No sign-in came back/);
   assert.ok(!read().includes("OPENROUTER_API_KEY"));
-  assert.equal(fake.seen.length, 0);
+  assert.equal(seen.length, 0);
+});
+
+test("bad requests get a 400 and the real OpenRouter callback still works", async () => {
+  const statuses: Record<string, number | undefined> = {};
+  const { error, read, seen } = await signInWith(async (port, state) => {
+    for (const bad of [
+      "//",
+      "/callback",
+      "/callback?code=c",
+      "/callback?code=c&state=",
+      "/callback?code=c&state=forged",
+      `/callback?code=c&state=${state}x`,
+      "/callback?error=access_denied",
+    ]) {
+      statuses[bad.replace(state, "STATE")] = await rawStatus(port, bad);
+    }
+    assert.equal(await rawStatus(port, "/favicon.ico"), 404);
+    assert.equal(await rawStatus(port, `/callback?code=real-code&state=${state}`), 200);
+  });
+  assert.equal(error, undefined);
+  assert.deepEqual(statuses, {
+    "//": 400,
+    "/callback": 400,
+    "/callback?code=c": 400,
+    "/callback?code=c&state=": 400,
+    "/callback?code=c&state=forged": 400,
+    "/callback?code=c&state=STATEx": 400,
+    "/callback?error=access_denied": 400,
+  });
+  const exchanges = seen.filter((request) => request.url.endsWith("/auth/keys"));
+  assert.deepEqual(
+    exchanges.map((request) => JSON.parse(request.body).code),
+    ["real-code"],
+  );
+  assert.match(read(), new RegExp(`OPENROUTER_API_KEY=${OPENROUTER_KEY}`));
+});
+
+test("the right OpenRouter callback is used only once", async () => {
+  // The first callback's exchange is held open, so the second arrives while it is under way.
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let exchanges = 0;
+  const fetchFn = (async (input: string | URL | Request) => {
+    if (!String(input).endsWith("/auth/keys")) return Response.json({});
+    exchanges += 1;
+    started.resolve();
+    await release.promise;
+    return Response.json({ key: OPENROUTER_KEY });
+  }) as typeof fetch;
+  const { error } = await signInWith(
+    async (port, state) => {
+      const callback = `/callback?code=real-code&state=${state}`;
+      const first = rawStatus(port, callback);
+      await started.promise;
+      const second = await rawStatus(port, callback);
+      release.resolve();
+      assert.equal(second, 404);
+      assert.equal(await first, 200);
+    },
+    { fetch: fetchFn },
+  );
+  assert.equal(error, undefined);
+  assert.equal(exchanges, 1);
+});
+
+test("an OpenRouter error with the right state ends the sign-in", async () => {
+  const { error, read, seen } = await signInWith(async (port, state) => {
+    assert.equal(await rawStatus(port, `/callback?error=access_denied&state=${state}`), 400);
+  });
+  assert.match(error?.message ?? "", /sent back no sign-in code/);
+  assert.ok(!read().includes("OPENROUTER_API_KEY"));
+  assert.equal(seen.length, 0);
 });
 
 test("connect copilot runs GitHub's device flow and saves the token and its refresh", async () => {
