@@ -30,6 +30,7 @@ Thumbs.db
 
 # Agents (shared instructions live in AGENTS.md; these are per-machine)
 .claude/settings.local.json
+.claude/worktrees/
 
 # App data (usage ledger)
 data/
