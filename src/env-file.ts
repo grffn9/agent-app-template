@@ -1,8 +1,44 @@
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { parseEnv } from "node:util";
 
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** A NAME= line, optionally after `export `, as Node's --env-file reads them. */
 const LINE = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/;
+
+/** The byte-order mark some Windows editors start a file with. */
+const BOM = "\uFEFF";
+/** The name Node's --env-file gives the variable after a byte-order mark. */
+const MARKED = new RegExp(`^${BOM}\\s*(?:export\\s+)?([A-Za-z_][A-Za-z0-9_]*)$`);
+
+/** An env file's text without a byte-order mark, or "" when there is no file. */
+function readText(file: string): string {
+  const text = existsSync(file) ? readFileSync(file, "utf8") : "";
+  return text.startsWith(BOM) ? text.slice(BOM.length) : text;
+}
+
+/** The variables an env file sets, its first one included when a byte-order mark precedes it. */
+export function readEnvFile(file: string): Record<string, string | undefined> {
+  return parseEnv(readText(file));
+}
+
+/**
+ * Node's --env-file keeps a byte-order mark as part of the first variable's name, so nothing finds
+ * it. This gives that variable its own name back, unless something else already sets it, and
+ * returns the name, or null when none was lost. The marked name always goes: it could hold a key,
+ * which nothing would know to keep from a CLI's environment.
+ */
+export function restoreFirstVariable(env: Record<string, string | undefined>): string | null {
+  let restored: string | null = null;
+  for (const marked of Object.keys(env).filter((name) => name.startsWith(BOM))) {
+    const name = MARKED.exec(marked)?.[1];
+    const value = env[marked];
+    delete env[marked];
+    if (name === undefined || env[name] !== undefined) continue;
+    env[name] = value;
+    restored = name;
+  }
+  return restored;
+}
 
 /**
  * A value as Node's --env-file reads it back. Single quotes keep backslashes as they are (a
@@ -19,13 +55,14 @@ function quote(value: string): string {
 /**
  * Sets variables in an env file, keeping every other line and comment as it is: a set name is
  * replaced where it already is (and any repeat of it dropped), a new one appended, and a null
- * removes it. The file is readable only by you, since it holds keys.
+ * removes it. A byte-order mark is dropped, since it hides the first variable. The file is readable
+ * only by you, since it holds keys.
  */
 export function updateEnvFile(file: string, values: Record<string, string | null>): void {
   for (const name of Object.keys(values)) {
     if (!NAME.test(name)) throw new Error(`${name} isn't a variable name`);
   }
-  const text = existsSync(file) ? readFileSync(file, "utf8") : "";
+  const text = readText(file);
   const lines = text ? text.replace(/\r?\n$/, "").split(/\r?\n/) : [];
   const done = new Set<string>();
   const kept: string[] = [];
