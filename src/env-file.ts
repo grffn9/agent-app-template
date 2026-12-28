@@ -24,8 +24,8 @@ export function readEnvFile(file: string): Record<string, string | undefined> {
 /**
  * Node's --env-file keeps a byte-order mark as part of the first variable's name, so nothing finds
  * it. This gives that variable its own name back, unless something else already sets it, and
- * returns the name, or null when none was lost. The marked name always goes: it could hold a key,
- * which nothing would know to keep from a CLI's environment.
+ * returns the name, or null when none was lost. The marked name always goes: withoutSecrets doesn't
+ * know some of them, such as a marked COPILOT_GITHUB_TOKEN, and would pass them to a CLI.
  */
 export function restoreFirstVariable(env: Record<string, string | undefined>): string | null {
   let restored: string | null = null;
