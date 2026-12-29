@@ -20,10 +20,11 @@ cp .env.example .env
 
 Then:
 
-1. Edit `config/connections.yaml`: keep the accounts you have, delete the rest.
-2. Connect what you have with `npm start -- connect <provider>` (below), or put API keys in `.env` yourself. Codex and Antigravity use their CLI's own sign-in.
-3. Replace this README, and fill in **Project** in `AGENTS.md`.
-4. Build your app on `App` in `src/app.ts`.
+1. In `package.json`, change `name`, `description` and `repository` to your app's, then run `npm install` again to update `package-lock.json`.
+2. Edit `config/connections.yaml`: keep the accounts you have, delete the rest.
+3. Connect what you have with `npm start -- connect <provider>` (below), or put API keys in `.env` yourself. Codex and Antigravity use their CLI's own sign-in.
+4. Replace this README, and fill in **Project** in `AGENTS.md`.
+5. Build your app on `App` in `src/app.ts`.
 
 ## Use
 
